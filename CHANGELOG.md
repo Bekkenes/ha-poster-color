@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 – 2026-11-28
+
+### Fixed
+- Cinema mode forgot that it was running when the room was reloaded (Configure, update or restart), so the lights were not restored after playback stopped. It now carries on, and restores the lights if playback has already stopped.
+
 ## 0.2.1 – 2026-11-28
 
 ### Changed

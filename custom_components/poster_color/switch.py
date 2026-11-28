@@ -128,6 +128,12 @@ class CinemaModeSwitch(SwitchEntity, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         if (last := await self.async_get_last_state()) is not None:
             self._attr_is_on = last.state != "off"
+            # Survive a reload (Configure, update, restart): if cinema mode was
+            # running and the light snapshot still exists, carry on from there.
+            if last.attributes.get("active") and self.hass.states.get(
+                f"scene.{self._scene_id}"
+            ):
+                self._active = True
         ent_reg = er.async_get(self.hass)
         self._sensor_id = ent_reg.async_get_entity_id(
             "sensor", DOMAIN, f"{self._entry.entry_id}_poster_color"
@@ -136,6 +142,11 @@ class CinemaModeSwitch(SwitchEntity, RestoreEntity):
         self.async_on_remove(
             async_track_state_change_event(self.hass, watched, self._handle_change)
         )
+        if self._active:
+            player = self.hass.states.get(self._media_player)
+            if player is None or player.state != "playing":
+                delay = self._config.get(CONF_RESTORE_DELAY, DEFAULT_RESTORE_DELAY)
+                self._cancel_restore = async_call_later(self.hass, delay, self._restore_later)
 
     async def async_will_remove_from_hass(self) -> None:
         self._cancel_restore_timer()
