@@ -7,14 +7,14 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
 )
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoredExtraData, RestoreEntity
 
 from .const import (
     entry_config,
@@ -43,6 +43,19 @@ from .sensor import device_info
 
 _LOGGER = logging.getLogger(__name__)
 FALLBACK_RGB = [255, 163, 72]
+# What is put back after playback. "effect" is left out on purpose: lights can keep
+# reporting an old effect, and sending it back would start it again.
+SNAPSHOT_ATTRIBUTES = (
+    "brightness",
+    "color_mode",
+    "color_temp_kelvin",
+    "hs_color",
+    "rgb_color",
+    "rgbw_color",
+    "rgbww_color",
+    "white",
+    "xy_color",
+)
 
 
 async def async_setup_entry(
@@ -101,6 +114,16 @@ def resolve_lights(hass: HomeAssistant, target: dict | None, color_only: bool) -
     return result
 
 
+def snapshot_light(state: State) -> dict[str, Any]:
+    """The state of a light in the format scene.apply takes, without effects."""
+    snapshot: dict[str, Any] = {"state": state.state}
+    for key in SNAPSHOT_ATTRIBUTES:
+        value = state.attributes.get(key)
+        if value is not None:
+            snapshot[key] = list(value) if isinstance(value, tuple) else value
+    return snapshot
+
+
 class CinemaModeSwitch(SwitchEntity, RestoreEntity):
     """On = lights follow the poster colour while something is playing."""
 
@@ -117,7 +140,7 @@ class CinemaModeSwitch(SwitchEntity, RestoreEntity):
         self._attr_device_info = device_info(entry)
         self._attr_is_on = True
         self._active = False  # lights are currently in cinema mode
-        self._scene_id = f"poster_color_{entry.entry_id.lower()}"
+        self._snapshot: dict[str, dict[str, Any]] = {}  # lights before cinema mode
         self._sensor_id: str | None = None
         self._cancel_restore = None
 
@@ -125,14 +148,20 @@ class CinemaModeSwitch(SwitchEntity, RestoreEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"active": self._active}
 
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData:
+        """Keep the snapshot across reloads and restarts."""
+        return RestoredExtraData({"snapshot": self._snapshot})
+
     async def async_added_to_hass(self) -> None:
         if (last := await self.async_get_last_state()) is not None:
             self._attr_is_on = last.state != "off"
             # Survive a reload (Configure, update, restart): if cinema mode was
-            # running and the light snapshot still exists, carry on from there.
-            if last.attributes.get("active") and self.hass.states.get(
-                f"scene.{self._scene_id}"
-            ):
+            # running and the light snapshot was saved, carry on from there.
+            extra = await self.async_get_last_extra_data()
+            snapshot = extra.as_dict().get("snapshot") if extra else None
+            if last.attributes.get("active") and snapshot:
+                self._snapshot = snapshot
                 self._active = True
         ent_reg = er.async_get(self.hass)
         self._sensor_id = ent_reg.async_get_entity_id(
@@ -239,12 +268,11 @@ class CinemaModeSwitch(SwitchEntity, RestoreEntity):
         color, off = self._color_lights(), self._off_lights()
         if not color and not off:
             return
-        await self.hass.services.async_call(
-            "scene",
-            "create",
-            {"scene_id": self._scene_id, "snapshot_entities": color + off},
-            blocking=True,
-        )
+        self._snapshot = {
+            entity_id: snapshot_light(state)
+            for entity_id in color + off
+            if (state := self.hass.states.get(entity_id)) and state.state in ("on", "off")
+        }
         self._active = True
         self.async_write_ha_state()
         transition = self._config.get(CONF_TRANSITION, DEFAULT_TRANSITION)
@@ -277,13 +305,16 @@ class CinemaModeSwitch(SwitchEntity, RestoreEntity):
         if not self._active:
             return
         self._active = False
+        snapshot, self._snapshot = self._snapshot, {}
         self.async_write_ha_state()
+        if not snapshot:
+            return
         try:
             await self.hass.services.async_call(
                 "scene",
-                "turn_on",
+                "apply",
                 {
-                    "entity_id": f"scene.{self._scene_id}",
+                    "entities": snapshot,
                     "transition": self._config.get(CONF_TRANSITION, DEFAULT_TRANSITION),
                 },
                 blocking=True,

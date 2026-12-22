@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 – 2026-12-22
+
+### Fixed
+- Restoring the lights after playback could start an old light effect (e.g. "breathing"), because the snapshot included the effect the light last reported. Effects are no longer saved or restored, only on/off, brightness and colour.
+- The snapshot was lost when Home Assistant restarted during cinema mode, so the cinema colour was saved as the normal light and came back after playback. The snapshot is now kept across restarts.
+
 ## 0.2.2 – 2026-11-28
 
 ### Fixed
